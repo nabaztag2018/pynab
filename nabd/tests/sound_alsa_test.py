@@ -1,8 +1,11 @@
 import asyncio
+import io
 import os
 import sys
 import time
 import unittest
+from pathlib import Path
+from unittest import mock
 
 import asynctest  # type: ignore
 import pytest
@@ -195,3 +198,52 @@ class TestRecord(unittest.TestCase):
 
     def record_cb(self, data, finalize):
         self.recorded_raw.write(data)
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux", reason="Alsa is only available on Linux"
+)
+class TestStreamMP3Format(unittest.TestCase):
+    """
+    Test MP3 streaming with a fake ALSA device (no sound card required).
+    """
+
+    MP3 = Path(__file__).parents[1] / "sounds/choreographies/3notesE5A5C6.mp3"
+
+    def stream(self, data):
+        """
+        Stream data and return the fake device.
+        """
+        from nabd.sound_alsa import SoundAlsa
+
+        sound = SoundAlsa.__new__(SoundAlsa)
+        sound.currently_playing = True
+        device = mock.Mock()
+        with mock.patch(
+            "nabd.sound_alsa.urlopen", return_value=io.BytesIO(data)
+        ):
+            sound._stream_mp3(device, "http://localhost/test.mp3")
+        return device
+
+    @staticmethod
+    def id3_tag(size):
+        """
+        Return an ID3v2.4 tag with size bytes of padding.
+        """
+        syncsafe = bytes((size >> shift) & 0x7F for shift in (21, 14, 7, 0))
+        return b"ID3\x04\x00\x00" + syncsafe + bytes(size)
+
+    def test_id3_tag_larger_than_first_chunk(self):
+        mp3 = self.MP3.read_bytes()
+        expected = self.stream(mp3)
+        self.assertTrue(expected.write.called)
+        for size in (5800, 100000):
+            with self.subTest(size=size):
+                device = self.stream(self.id3_tag(size) + mp3)
+                self.assertEqual(device.mock_calls, expected.mock_calls)
+
+    def test_no_audio(self):
+        for data in (b"", self.id3_tag(5800)):
+            with self.subTest(length=len(data)):
+                with self.assertRaises(EOFError):
+                    self.stream(data)

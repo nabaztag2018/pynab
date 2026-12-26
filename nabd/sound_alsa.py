@@ -196,11 +196,18 @@ class SoundAlsa(Sound):  # pragma: no cover
         # url begins with http:// or https:// (see above)
         response = urlopen(url)  # nosec B310
 
-        mp3chunk = response.read(4096)
-        if not mp3chunk:
-            return
-        mp3.feed(mp3chunk)
-        rate, channels, encoding = mp3.get_format()
+        # First audio frame may be after the first chunk (large ID3v2 tag)
+        while True:
+            mp3chunk = response.read(4096)
+            if not mp3chunk:
+                raise EOFError("no MP3 audio found in stream")
+            mp3.feed(mp3chunk)
+            try:
+                rate, channels, encoding = mp3.get_format()
+                break
+            except Mpg123.NeedMoreException:
+                if not self.currently_playing:
+                    return
         width = mp3.get_width_by_encoding(encoding)
         self._setup_device(device, channels, rate, width)
         periodsize = rate // 10  # 1/10th of second
